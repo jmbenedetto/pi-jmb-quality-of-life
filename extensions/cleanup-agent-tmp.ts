@@ -20,17 +20,29 @@ async function checkDirectory(path: string): Promise<void> {
 	}
 }
 
+class OwnershipError extends Error {
+	constructor(directory: string, reason: string) {
+		super(`Session temporary-directory ownership is unverified (${reason}): ${directory}`);
+	}
+}
+
 async function checkOwnership(directory: string, sessionId: string): Promise<void> {
+	const marker = join(directory, OWNERSHIP_FILE);
+	const markerFailure = (error: unknown) => new OwnershipError(directory,
+		(error as NodeJS.ErrnoException).code === "ENOENT" ? "marker missing" : "marker inaccessible");
+	const stats = await lstat(marker).catch((error) => { throw markerFailure(error); });
+	if (!stats.isFile() || stats.isSymbolicLink() || stats.size > 1024) {
+		throw new OwnershipError(directory, "invalid marker file");
+	}
+	const contents = await readFile(marker, "utf8").catch((error) => { throw markerFailure(error); });
+	let owner;
 	try {
-		const marker = join(directory, OWNERSHIP_FILE);
-		const stats = await lstat(marker);
-		if (!stats.isFile() || stats.isSymbolicLink() || stats.size > 1024) throw new Error("Invalid marker");
-		const owner = JSON.parse(await readFile(marker, "utf8"));
-		if (owner?.extension !== "pi-cleanup-agent-tmp" || owner.version !== 1 || owner.sessionId !== sessionId) {
-			throw new Error("Mismatched marker");
-		}
+		owner = JSON.parse(contents);
 	} catch {
-		throw new Error(`Session temporary-directory ownership is unverified: ${directory}`);
+		throw new OwnershipError(directory, "invalid marker JSON");
+	}
+	if (owner?.extension !== "pi-cleanup-agent-tmp" || owner.version !== 1 || owner.sessionId !== sessionId) {
+		throw new OwnershipError(directory, "marker does not match this session");
 	}
 }
 
@@ -70,13 +82,22 @@ export async function cleanAgentTmp(cwd: string, sessionId: string): Promise<voi
 export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId();
-		const directory = await ensureSessionTmp(ctx.cwd, sessionId);
-		const guidance = "## Session temporary files\n" +
-			`- Your session ID is ${sessionId}. Save temporary files, scratch scripts, and intermediate outputs under ${JSON.stringify(directory)}. Create subfolders there as needed.\n` +
-			"- Each agent and subagent uses its own session ID and its own session directory. Subagents must not reuse the parent agent's temporary directory.\n" +
-			`- Keep ${OWNERSHIP_FILE} intact; the extension uses this metadata to verify ownership before cleanup.\n` +
-			"- The extension removes only your session directory on graceful quit. Keep deliverables and files needed after this session in an explicitly chosen persistent location.\n" +
-			"- Leave other session directories and legacy shared temporary files untouched. This session directory is temporary storage, not a durable cache.\n";
+		let guidance: string;
+		try {
+			const directory = await ensureSessionTmp(ctx.cwd, sessionId);
+			guidance = "## Session temporary files\n" +
+				`- Your session ID is ${sessionId}. Save temporary files, scratch scripts, and intermediate outputs under ${JSON.stringify(directory)}.\n` +
+				`- Only the extension may create the session directory and ${OWNERSHIP_FILE}. Before the first scratch write in a turn, check that the directory and marker still exist. Create subfolders one level at a time; don't use \`mkdir -p\` or a tool that would recreate the managed directory if it is missing. If either is missing, leave the managed path alone and use a fresh private OS temporary directory only if needed; remove it yourself when done.\n` +
+				"- Each agent and subagent uses its own session ID and its own session directory. Subagents must not reuse the parent agent's temporary directory.\n" +
+				"- The extension removes only your session directory on graceful quit. Keep deliverables and files needed after this session in an explicitly chosen persistent location.\n" +
+				"- Leave other session directories and legacy shared temporary files untouched. This session directory is temporary storage, not a durable cache.\n";
+		} catch (error) {
+			if (!(error instanceof OwnershipError)) throw error;
+			console.warn(`[cleanup-agent-tmp] Scratch unavailable: ${error.message}`);
+			guidance = "## Session temporary files\n" +
+				"- Managed scratch is unavailable: the extension could not verify ownership. Do not write to, recreate, or repair the managed directory, even if a previous turn supplied its path.\n" +
+				"- If scratch is needed, create a fresh private OS temporary directory (for example with `mktemp -d`), and remove only that directory when done. The extension does not clean it up.\n";
+		}
 		if (event.systemPromptOptions) {
 			event.systemPromptOptions.sections.session_tmp = guidance;
 			return;

@@ -1,5 +1,10 @@
 # Change log
 
+## Scratch ownership diagnostics
+
+- Tell agents to check the ownership marker before writing and not to recreate a missing managed scratch root. Distinguish missing, inaccessible, invalid and mismatched markers in diagnostics. When ownership cannot be verified, replace the managed-path guidance for the turn; do not adopt or delete the unverified directory.
+- Tested on a disposable OneDrive mount fixture: after an ordinary quit, recursive creation through a stale path recreates the directory without a marker; nonrecursive creation fails without recreating it. This reproduces a failure mode, not the historical cause of any particular disappearance.
+
 ## 2026-10-23 Session-scoped temporary files
 
 - Cloned `https://github.com/jmbenedetto/pi-cleanup-agent-tmp.git` into `/Users/jmb/code/pi-cleanup-agent-tmp` at main `1ed724e7630f378a40503e7df7bbafcb4361bb3a`; created local branch `fix/session-scoped-tmp`.

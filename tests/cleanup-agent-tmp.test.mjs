@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,10 +12,10 @@ function registerExtension() {
 		on(event, handler) { handlers.set(event, handler); },
 	});
 	return {
-		async before(ctx, systemPrompt = "Base system prompt") {
+		async before(ctx, systemPrompt = "Base system prompt", systemPromptOptions) {
 			const handler = handlers.get("before_agent_start");
 			assert.ok(handler, "before_agent_start handler was not registered");
-			return handler({ systemPrompt }, ctx);
+			return handler({ systemPrompt, systemPromptOptions }, ctx);
 		},
 		async shutdown(event, ctx) {
 			const handler = handlers.get("session_shutdown");
@@ -38,11 +38,15 @@ test("before each run the prompt directs the agent to its existing session direc
 	assert.match(result.systemPrompt, /parent-session/);
 	assert.match(result.systemPrompt, /subagents/i);
 	assert.match(result.systemPrompt, /own session/i);
+	assert.match(result.systemPrompt, /Only the extension may create the session directory/);
+	assert.match(result.systemPrompt, /check that the directory and marker still exist/);
+	assert.match(result.systemPrompt, /don't use `mkdir -p`/);
 	assert.ok((await lstat(own)).isDirectory());
 });
 
 test("a legacy directory matching the session ID is never adopted or deleted, even without a run", async (t) => {
 	t.mock.method(console, "error", () => {});
+	const warning = t.mock.method(console, "warn", () => {});
 	const project = await mkdtemp(join(tmpdir(), "pi-cleanup-agent-tmp-"));
 	const own = join(project, ".agents", "tmp", "prime-raw");
 	await mkdir(own, { recursive: true });
@@ -51,9 +55,32 @@ test("a legacy directory matching the session ID is never adopted or deleted, ev
 	const extension = registerExtension();
 	await extension.shutdown({ reason: "quit" }, ctx);
 	assert.equal(await readFile(join(own, "evidence.json"), "utf8"), "legacy evidence");
-	await assert.rejects(extension.before(ctx), /ownership/);
+	const result = await extension.before(ctx);
+	assert.match(result.systemPrompt, /Managed scratch is unavailable/);
+	assert.ok(!result.systemPrompt.includes(own));
+	assert.match(warning.mock.calls[0].arguments[0], /marker missing/);
 	await extension.shutdown({ reason: "quit" }, ctx);
+	assert.deepEqual(await readdir(own), ["evidence.json"]);
 	assert.equal(await readFile(join(own, "evidence.json"), "utf8"), "legacy evidence");
+});
+
+test("nonrecursive scratch creation cannot resurrect a managed directory after quit", async () => {
+	const project = await mkdtemp(join(tmpdir(), "pi-cleanup-agent-tmp-"));
+	try {
+		const ctx = context(project);
+		const extension = registerExtension();
+		await extension.before(ctx);
+		const own = join(project, ".agents", "tmp", "own-session");
+		await extension.shutdown({ reason: "quit" }, ctx);
+		await assert.rejects(mkdir(join(own, "scratch")), { code: "ENOENT" });
+		await assert.rejects(lstat(own), { code: "ENOENT" });
+
+		const result = await registerExtension().before(ctx);
+		assert.ok(result.systemPrompt.includes(own));
+		assert.deepEqual(await readdir(own), [".pi-session-tmp.json"]);
+	} finally {
+		await rm(project, { recursive: true, force: true });
+	}
 });
 
 test("safe custom IDs accepted by Pi, including dots and long IDs, receive guidance and cleanup", async () => {
@@ -284,7 +311,8 @@ test("a fresh extension instance can resume an owned directory and clean it on q
 
 test("invalid, oversized or mismatched ownership evidence is never adopted or cleaned", async (t) => {
 	t.mock.method(console, "error", () => {});
-	for (const marker of ["not json", "null", "{}", "x".repeat(1025), JSON.stringify({ extension: "pi-cleanup-agent-tmp", version: 1, sessionId: "somebody-else" })]) {
+	const warning = t.mock.method(console, "warn", () => {});
+	for (const [marker, reason] of [["not json", /invalid marker JSON/], ["null", /does not match/], ["{}", /does not match/], ["x".repeat(1025), /invalid marker file/], [JSON.stringify({ extension: "pi-cleanup-agent-tmp", version: 1, sessionId: "somebody-else" }), /does not match/]]) {
 		const project = await mkdtemp(join(tmpdir(), "pi-cleanup-agent-tmp-"));
 		const extension = registerExtension();
 		const ctx = context(project);
@@ -292,7 +320,8 @@ test("invalid, oversized or mismatched ownership evidence is never adopted or cl
 		const own = join(project, ".agents", "tmp", "own-session");
 		await writeFile(join(own, "evidence.json"), "preserve");
 		await writeFile(join(own, ".pi-session-tmp.json"), marker);
-		await assert.rejects(extension.before(ctx), /ownership/);
+		assert.match((await extension.before(ctx)).systemPrompt, /Managed scratch is unavailable/);
+		assert.match(warning.mock.calls.at(-1).arguments[0], reason);
 		await extension.shutdown({ reason: "quit" }, ctx);
 		assert.equal(await readFile(join(own, "evidence.json"), "utf8"), "preserve");
 		assert.equal(await readFile(join(own, ".pi-session-tmp.json"), "utf8"), marker);
@@ -311,7 +340,14 @@ for (const markerState of ["missing", "symlinked"]) {
 		await writeFile(join(own, "keep.txt"), "preserve");
 		await rename(marker, join(project, "saved-marker.json"));
 		if (markerState === "symlinked") await symlink(join(project, "saved-marker.json"), marker);
-		await assert.rejects(extension.before(ctx), /ownership/);
+		const warning = t.mock.method(console, "warn", () => {});
+		const options = { sections: { session_tmp: `Previously approved path: ${own}`, other: "unchanged" } };
+		assert.equal(await extension.before(ctx, "Base system prompt", options), undefined);
+		assert.match(options.sections.session_tmp, /Do not write to, recreate, or repair/);
+		assert.match(options.sections.session_tmp, /`mktemp -d`/);
+		assert.ok(!options.sections.session_tmp.includes(own));
+		assert.equal(options.sections.other, "unchanged");
+		assert.match(warning.mock.calls[0].arguments[0], markerState === "missing" ? /marker missing/ : /invalid marker file/);
 		await extension.shutdown({ reason: "quit" }, ctx);
 		assert.equal(await readFile(join(own, "keep.txt"), "utf8"), "preserve");
 		assert.ok((await readFile(join(project, "saved-marker.json"), "utf8")).includes("own-session"));

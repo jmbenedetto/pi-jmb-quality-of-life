@@ -18,7 +18,7 @@ const settings = SettingsManager.inMemory({ packages: [packageRoot], compaction:
 const modelRuntime = await ModelRuntime.create({ authPath: join(scratch, 'test-auth.json'), modelsPath: null,
   modelsStorePath: join(scratch, 'models.json'), allowModelNetwork: false, refreshOnCreate: false });
 await modelRuntime.setRuntimeApiKey('anthropic', 'offline-test-only-not-a-real-key');
-const model = getModel('anthropic', 'claude-sonnet-4-5');
+const model = getModel('anthropic', 'claude-sonnet-4-5') ?? getModel('anthropic', 'claude-sonnet-4-6');
 assert.ok(model, 'Static test model must exist; it is never contacted.');
 const keys = ['T3_MCP_URL', 'T3_MCP_BEARER_TOKEN', 'T3CODE_HOME', 'T3CODE_HOST', 'T3_BOOT_SERVICE_UNIT', 'TERM_PROGRAM',
   'CMUX_WORKSPACE_ID', 'CMUX_SURFACE_ID', 'CMUX_SOCKET_PATH', 'TMUX', 'HERDR_ENV', 'PI_CODING_AGENT', 'PI_JMB_CONTROLLER_HOST'];

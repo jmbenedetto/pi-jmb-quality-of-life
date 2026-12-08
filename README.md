@@ -8,7 +8,9 @@ Each agent or subagent receives its own temporary directory; known over-limit fi
 
 Before each agent run, the extension reads `ctx.sessionManager.getSessionId()`, creates `.agents/tmp/<session-id>/` under the current project, and appends its absolute path to the system prompt. Agents are directed to save scratch scripts and intermediate outputs there. Each subagent uses its own session ID, not its parent's ID.
 
-New session directories contain `.pi-session-tmp.json`, an ownership marker recording the extension, format version and session ID. Existing directories are reused only when that regular, non-symlink marker matches the session. An unmarked directory is never adopted, even if its name matches a valid session ID.
+New session directories contain `.pi-session-tmp.json`, an ownership marker recording the extension, format version and session ID. Existing directories are reused only when that regular, non-symlink marker matches the session. Only the extension creates the managed directory and marker. Before writing scratch files, check that both still exist. Avoid `mkdir -p` and tools that implicitly create missing parents: they can recreate the managed path without its marker.
+
+If the extension cannot verify a marker, it logs why and tells the agent not to use or repair the managed directory, even if a previous turn supplied the path. If scratch space is needed, the agent can create a private OS temporary directory with `mktemp -d` and clean it up itself. Unverified managed paths are never adopted or deleted.
 
 On graceful quit, cleanup verifies ownership again and removes only that session directory, including its nested and hidden files. Other sessions, unowned legacy directories, files directly in `.agents/tmp`, and the shared root itself are preserved. Missing, malformed or mismatched ownership evidence leaves the directory untouched and reports a skipped cleanup.
 

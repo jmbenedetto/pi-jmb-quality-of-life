@@ -6,11 +6,13 @@ A personal [Pi](https://pi.dev) package for session-scoped temporary files, OneD
 
 Each agent or subagent receives its own temporary directory; known over-limit file destinations in OneDrive folders are blocked by a separate guard.
 
-Before each agent run, the extension reads `ctx.sessionManager.getSessionId()`, creates `.agents/tmp/<session-id>/` under the current project, and appends its absolute path to the system prompt. Agents are directed to save scratch scripts and intermediate outputs there. Each subagent uses its own session ID, not its parent's ID.
+Before each agent run, the extension reads `ctx.sessionManager.getSessionId()`, prepares a verified session directory under the current project's `.agents/tmp/`, and appends its absolute path to the system prompt. The normal path is `.agents/tmp/<session-id>/`. Agents are directed to save scratch scripts and intermediate outputs there. Each subagent uses its own session ID, not its parent's ID.
 
 New session directories contain `.pi-session-tmp.json`, an ownership marker recording the extension, format version and session ID. Existing directories are reused only when that regular, non-symlink marker matches the session. An unmarked directory is never adopted, even if its name matches a valid session ID.
 
-On graceful quit, cleanup verifies ownership again and removes only that session directory, including its nested and hidden files. Other sessions, unowned legacy directories, files directly in `.agents/tmp`, and the shared root itself are preserved. Missing, malformed or mismatched ownership evidence leaves the directory untouched and reports a skipped cleanup.
+If ownership is missing, malformed or mismatched, the extension leaves that directory untouched and allocates a fresh `.agents/tmp/pi-session-<random>/` directory with its own verified marker. The logical conversation/session ID does not change. Later runs in the same extension runtime reuse the allocation after revalidating it; losing its marker allocates another generation without adopting or marking the old one. Directory and symlink boundary failures still fail closed.
+
+On graceful quit, cleanup verifies ownership again and removes only the directory actually allocated to the current runtime/project/session, including its nested and hidden files. A quit before any allocation performs no cleanup. Other sessions, unowned legacy directories, files directly in `.agents/tmp`, and the shared root itself are preserved. Missing, malformed or mismatched ownership evidence at quit leaves the allocated directory untouched and reports a skipped cleanup.
 
 ## Runtime context
 
@@ -56,7 +58,7 @@ Cleanup runs for a graceful Pi quit:
 
 It does not run for `/reload`, `/new`, `/resume`, or `/fork`. SIGKILL and process crashes cannot run shutdown hooks.
 
-Reload and session replacement preserve temporary files. The next run uses the current context's session ID, so new, resumed and forked sessions are directed to their own directory. Preserved directories are not swept automatically; a resumed session cleans its directory when it eventually quits.
+Reload and session replacement preserve temporary files. The next run uses the current context's session ID, so new, resumed and forked sessions are directed to their own directory. A valid deterministic session directory can be resumed. Recovery allocations are tracked in memory, not discovered by scanning sibling directories: a fresh runtime encountering the original ownership conflict allocates a new generation and leaves older recovery generations intact. Preserved generations are not swept automatically; only the current runtime's allocation is cleaned on quit.
 
 Session IDs follow Pi's safe-component format: alphanumeric start and end, with alphanumeric characters, dots, underscores and hyphens internally. There is no additional application-level length cap; filesystem limits still apply. Missing or unsafe session IDs never fall back to shared-root cleanup. Directory creation and cleanup refuse files and symbolic links at `.agents`, `tmp`, or the session-directory boundary. These checks assume a trusted workspace; they are not a sandbox against concurrent filesystem tampering.
 
@@ -64,7 +66,7 @@ Session IDs follow Pi's safe-component format: alphanumeric start and end, with 
 
 Sessions with different IDs use sibling directories. A parent or subagent can quit without removing the other's files. The same ID in a different project has a different directory. Two processes deliberately opening the same logical session ID in the same project share that directory; use separate sessions for concurrent work.
 
-Keep the ownership marker intact. If an ID collides with an unowned legacy directory, or its marker cannot be verified, prompt preparation reports an error rather than adopting or moving that directory. Resolve the collision explicitly; no automatic migration is performed.
+Keep the ownership marker intact. If an ID collides with an unowned legacy directory, or its marker cannot be verified, prompt preparation uses a fresh, exclusively created recovery allocation instead of repeatedly failing. It never adopts, moves, marks or deletes the conflicted directory. Concurrent initialization within one extension runtime is serialized; separate runtimes recovering the same ID allocate different generations. This does not add process leases for the existing valid deterministic-directory case described above.
 
 Guidance applies wherever this extension is enabled, including non-interactive SDK subagents. It does not rewrite shell commands, set a process-wide `TMPDIR`, or sandbox writes. Scripts and skills with hard-coded shared temporary paths must be pointed at the session directory. Keep deliverables, durable caches and cross-session handoff files in explicitly chosen persistent locations, not in a session's temporary directory. No legacy files are moved or deleted.
 
@@ -136,7 +138,11 @@ mkdir -p .tmp
 TMPDIR="$PWD/.tmp" npm run check
 # Optional second-host compatibility proof, without real model calls:
 node tests/startup-proof.mjs /absolute/installed/pi-coding-agent "$PWD/.tmp/startup-proof-host"
+# Repeat first-request discovery with an unmarked restored directory; preserve its evidence:
+node tests/startup-proof.mjs /absolute/installed/pi-coding-agent "$PWD/.tmp/startup-proof-recovery" --ownership-recovery
 ```
+
+For fully isolated offline proofs, set `PI_CODING_AGENT_DIR` to a test-owned directory under `.tmp/` so the resource loader does not discover unrelated user extensions. The proof uses in-memory settings and a static model stub; it never contacts a model provider.
 
 ## License
 

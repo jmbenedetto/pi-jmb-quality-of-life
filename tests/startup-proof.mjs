@@ -1,11 +1,12 @@
 // Offline integration proof against the installed Pi SDK. No real model or credentials.
-// Usage: node tests/startup-proof.mjs <pi-package-root> <repo-owned-scratch-dir>
+// Usage: node tests/startup-proof.mjs <pi-package-root> <repo-owned-scratch-dir> [--ownership-recovery]
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-const [rootArg, scratchArg] = process.argv.slice(2);
+const [rootArg, scratchArg, recoveryFlag] = process.argv.slice(2);
+const recovery = recoveryFlag === '--ownership-recovery';
 if (!rootArg || !scratchArg) throw new Error('Expected installed Pi package root and repository-owned scratch directory.');
 const root = resolve(rootArg), scratch = resolve(scratchArg);
 await mkdir(scratch, { recursive: true });
@@ -53,8 +54,14 @@ try {
     }
     assert.equal(resources.extensions.filter(extension => extension.commands.has('runtime-host')).length, 1,
       'Retired standalone hook must not register a duplicate runtime command.');
+    const sessionManager = SessionManager.inMemory(scratch);
+    const legacy = join(scratch, '.agents', 'tmp', sessionManager.getSessionId());
+    if (recovery) {
+      await mkdir(legacy, { recursive: true });
+      await writeFile(join(legacy, 'retained-evidence.txt'), 'Unmarked restored evidence.');
+    }
     const { session } = await createAgentSession({ cwd: scratch, agentDir, model, modelRuntime,
-      resourceLoader: loader, settingsManager: settings, sessionManager: SessionManager.inMemory(scratch), tools: [] });
+      resourceLoader: loader, settingsManager: settings, sessionManager, tools: [] });
     try {
       let calls = 0;
       session.agent.streamFunction = (currentModel, context) => {
@@ -70,6 +77,11 @@ try {
         assert.ok(!serialized.includes('offline-bridge-secret-not-a-real-token'));
         assert.ok(serialized.includes('Session temporary files') && serialized.includes('Each agent and subagent'),
           'Runtime context must coexist with the package cleanup guidance.');
+        if (recovery) {
+          assert.ok(serialized.includes(join(scratch, '.agents', 'tmp', 'pi-session-')),
+            'Real first-request guidance must select a fresh recovery allocation.');
+          assert.ok(!serialized.includes(legacy), 'The old unverified directory must not be offered as new scratch.');
+        }
         const message = { role: 'assistant', content: [{ type: 'text', text: 'Offline startup proof passed.' }],
           api: currentModel.api, provider: currentModel.provider, model: currentModel.id,
           usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
@@ -82,10 +94,23 @@ try {
       await session.prompt('Test the startup instructions without calling a real model.');
       assert.equal(calls, 1);
       assert.equal(session.getLastAssistantText(), 'Offline startup proof passed.');
+      if (recovery) {
+        assert.equal(await readFile(join(legacy, 'retained-evidence.txt'), 'utf8'), 'Unmarked restored evidence.');
+        await assert.rejects(lstat(join(legacy, '.pi-session-tmp.json')), { code: 'ENOENT' });
+        const candidates = (await readdir(join(scratch, '.agents', 'tmp'))).filter(name => name.startsWith('pi-session-'));
+        const owned = [];
+        for (const candidate of candidates) {
+          const owner = JSON.parse(await readFile(join(scratch, '.agents', 'tmp', candidate, '.pi-session-tmp.json'), 'utf8'));
+          if (owner.sessionId === sessionManager.getSessionId()) owned.push(owner);
+        }
+        assert.equal(owned.length, 1, 'Exactly one verified recovery belongs to this logical session.');
+        assert.equal(owned[0].extension, 'pi-cleanup-agent-tmp');
+        assert.equal(owned[0].version, 1);
+      }
       await session.prompt('/runtime-host');
       assert.equal(calls, 1, 'Diagnostic command must be handled without another model request.');
       proof.push({ scenario, packageManifestDiscovered: true, cleanupGuidancePreserved: true, firstModelRequestVerified: true,
-        diagnosticCommandVerified: true, networkModelCalls: 0 });
+        diagnosticCommandVerified: true, ...(recovery ? { ownershipRecoveryVerified: true } : {}), networkModelCalls: 0 });
     } finally { session.dispose(); }
   }
 } finally {

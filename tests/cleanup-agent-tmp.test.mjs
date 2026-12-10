@@ -51,7 +51,7 @@ test("a legacy directory matching the session ID is never adopted or deleted, ev
 	const extension = registerExtension();
 	await extension.shutdown({ reason: "quit" }, ctx);
 	assert.equal(await readFile(join(own, "evidence.json"), "utf8"), "legacy evidence");
-	await assert.rejects(extension.before(ctx), /ownership/);
+	await extension.before(ctx);
 	await extension.shutdown({ reason: "quit" }, ctx);
 	assert.equal(await readFile(join(own, "evidence.json"), "utf8"), "legacy evidence");
 });
@@ -292,7 +292,7 @@ test("invalid, oversized or mismatched ownership evidence is never adopted or cl
 		const own = join(project, ".agents", "tmp", "own-session");
 		await writeFile(join(own, "evidence.json"), "preserve");
 		await writeFile(join(own, ".pi-session-tmp.json"), marker);
-		await assert.rejects(extension.before(ctx), /ownership/);
+		await extension.before(ctx);
 		await extension.shutdown({ reason: "quit" }, ctx);
 		assert.equal(await readFile(join(own, "evidence.json"), "utf8"), "preserve");
 		assert.equal(await readFile(join(own, ".pi-session-tmp.json"), "utf8"), marker);
@@ -311,7 +311,7 @@ for (const markerState of ["missing", "symlinked"]) {
 		await writeFile(join(own, "keep.txt"), "preserve");
 		await rename(marker, join(project, "saved-marker.json"));
 		if (markerState === "symlinked") await symlink(join(project, "saved-marker.json"), marker);
-		await assert.rejects(extension.before(ctx), /ownership/);
+		await extension.before(ctx);
 		await extension.shutdown({ reason: "quit" }, ctx);
 		assert.equal(await readFile(join(own, "keep.txt"), "utf8"), "preserve");
 		assert.ok((await readFile(join(project, "saved-marker.json"), "utf8")).includes("own-session"));

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { homedir } from 'node:os';
+
 import { pathToFileURL, fileURLToPath } from 'node:url';
 const [rootArg, scratchArg] = process.argv.slice(2);
 if (!rootArg || !scratchArg) throw new Error('Expected installed Pi package root and repository-owned scratch directory.');
@@ -23,7 +23,9 @@ assert.ok(model, 'Static test model must exist; it is never contacted.');
 const keys = ['T3_MCP_URL', 'T3_MCP_BEARER_TOKEN', 'T3CODE_HOME', 'T3CODE_HOST', 'T3_BOOT_SERVICE_UNIT', 'TERM_PROGRAM',
   'CMUX_WORKSPACE_ID', 'CMUX_SURFACE_ID', 'CMUX_SOCKET_PATH', 'TMUX', 'HERDR_ENV', 'PI_CODING_AGENT', 'PI_JMB_CONTROLLER_HOST'];
 const original = Object.fromEntries(keys.map(key => [key, process.env[key]]));
-const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi/agent');
+const agentDir = join(scratch, 'agent');
+process.env.PI_CODING_AGENT_DIR = agentDir;
+await mkdir(agentDir, { recursive: true });
 const proof = [];
 try {
   for (const scenario of ['t3', 'cmux', 'tmux', 'herdr', 'standalone-with-t3-installed']) {
@@ -70,6 +72,7 @@ try {
         assert.ok(!serialized.includes('offline-bridge-secret-not-a-real-token'));
         assert.ok(serialized.includes('Session temporary files') && serialized.includes('Each agent and subagent'),
           'Runtime context must coexist with the package cleanup guidance.');
+        assert.ok(serialized.includes(join(agentDir, 'tmp', 'sessions')), 'Prompt must use the local Pi scratch root.');
         const message = { role: 'assistant', content: [{ type: 'text', text: 'Offline startup proof passed.' }],
           api: currentModel.api, provider: currentModel.provider, model: currentModel.id,
           usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,

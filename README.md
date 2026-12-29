@@ -6,13 +6,15 @@ A personal [Pi](https://pi.dev) package for session-scoped temporary files, OneD
 
 Each agent or subagent receives its own temporary directory; known over-limit file destinations in OneDrive folders are blocked by a separate guard.
 
-Before each agent run, the extension reads `ctx.sessionManager.getSessionId()`, creates `.agents/tmp/<session-id>/` under the current project, and appends its absolute path to the system prompt. Agents are directed to save scratch scripts and intermediate outputs there. Each subagent uses its own session ID, not its parent's ID.
+Before each agent run, the extension reads `ctx.sessionManager.getSessionId()`, creates `~/.pi/agent/tmp/sessions/<project-key>/<session-id>/` by default, and appends its absolute path to the system prompt. Agents are directed to save scratch scripts and intermediate outputs there. Each subagent uses its own session ID, not its parent's ID.
+
+The root follows Pi's agent directory (`PI_CODING_AGENT_DIR` when set), not the transcript directory or the project folder. Keep the agent directory on local storage. The project key is the first 24 hex characters of the SHA-256 digest of the resolved working directory path. This keeps custom session IDs separate across projects without reading the project filesystem. Old `.agents/tmp/` directories are neither migrated nor cleaned up by this version.
 
 New session directories contain `.pi-session-tmp.json`, an ownership marker recording the extension, format version and session ID. Existing directories are reused only when that regular, non-symlink marker matches the session. Only the extension creates the managed directory and marker. Before writing scratch files, check that both still exist. Avoid `mkdir -p` and tools that implicitly create missing parents: they can recreate the managed path without its marker.
 
 If the extension cannot verify a marker, it logs why and tells the agent not to use or repair the managed directory, even if a previous turn supplied the path. If scratch space is needed, the agent can create a private OS temporary directory with `mktemp -d` and clean it up itself. Unverified managed paths are never adopted or deleted.
 
-On graceful quit, cleanup verifies ownership again and removes only that session directory, including its nested and hidden files. Other sessions, unowned legacy directories, files directly in `.agents/tmp`, and the shared root itself are preserved. Missing, malformed or mismatched ownership evidence leaves the directory untouched and reports a skipped cleanup.
+On graceful quit, cleanup verifies ownership again and removes only that session directory, including its nested and hidden files. Other sessions, unowned legacy directories, files outside the session directory, and the project namespace are preserved. Missing, malformed or mismatched ownership evidence leaves the directory untouched and reports a skipped cleanup.
 
 ## Runtime context
 
@@ -60,13 +62,13 @@ It does not run for `/reload`, `/new`, `/resume`, or `/fork`. SIGKILL and proces
 
 Reload and session replacement preserve temporary files. The next run uses the current context's session ID, so new, resumed and forked sessions are directed to their own directory. Preserved directories are not swept automatically; a resumed session cleans its directory when it eventually quits.
 
-Session IDs follow Pi's safe-component format: alphanumeric start and end, with alphanumeric characters, dots, underscores and hyphens internally. There is no additional application-level length cap; filesystem limits still apply. Missing or unsafe session IDs never fall back to shared-root cleanup. Directory creation and cleanup refuse files and symbolic links at `.agents`, `tmp`, or the session-directory boundary. These checks assume a trusted workspace; they are not a sandbox against concurrent filesystem tampering.
+Session IDs follow Pi's safe-component format: alphanumeric start and end, with alphanumeric characters, dots, underscores and hyphens internally. There is no additional application-level length cap; filesystem limits still apply. Missing or unsafe session IDs never fall back to shared-root cleanup. Directory creation and cleanup refuse files and symbolic links at the agent directory, `tmp`, `sessions`, project key and session-directory boundaries. These checks assume a trusted agent directory and parent paths; they are not a sandbox against concurrent filesystem tampering.
 
 ## Concurrent sessions
 
 Sessions with different IDs use sibling directories. A parent or subagent can quit without removing the other's files. The same ID in a different project has a different directory. Two processes deliberately opening the same logical session ID in the same project share that directory; use separate sessions for concurrent work.
 
-Keep the ownership marker intact. If an ID collides with an unowned legacy directory, or its marker cannot be verified, prompt preparation reports an error rather than adopting or moving that directory. Resolve the collision explicitly; no automatic migration is performed.
+Keep the ownership marker intact. If an ID collides with an unowned legacy directory, or its marker cannot be verified, the prompt directs the agent to private OS scratch rather than adopting or moving that directory. Resolve the collision explicitly; no automatic migration is performed.
 
 Guidance applies wherever this extension is enabled, including non-interactive SDK subagents. It does not rewrite shell commands, set a process-wide `TMPDIR`, or sandbox writes. Scripts and skills with hard-coded shared temporary paths must be pointed at the session directory. Keep deliverables, durable caches and cross-session handoff files in explicitly chosen persistent locations, not in a session's temporary directory. No legacy files are moved or deleted.
 

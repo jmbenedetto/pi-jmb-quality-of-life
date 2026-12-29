@@ -1,5 +1,10 @@
 # Change log
 
+## 2026-12-29 Machine-local session scratch
+
+- Fast-forwarded the clean development checkout to the deployed main revision. Moved managed scratch from the project to the Pi agent directory under `tmp/sessions/<project-key>/<session-id>/`. The project key keeps identical custom IDs in different working directories isolated. No migration or deletion of old project files.
+- Updated documentation, ownership and symlink tests, and offline startup checks. Both new regressions failed against the old code. Type checking, all 57 tests, and five offline startup scenarios each on Pi 1.3.0 and 1.12.0 passed on macOS. No live fleet installation in this step.
+
 ## Scratch ownership diagnostics
 
 - Tell agents to check the ownership marker before writing and not to recreate a missing managed scratch root. Distinguish missing, inaccessible, invalid and mismatched markers in diagnostics. When ownership cannot be verified, replace the managed-path guidance for the turn; do not adopt or delete the unverified directory.

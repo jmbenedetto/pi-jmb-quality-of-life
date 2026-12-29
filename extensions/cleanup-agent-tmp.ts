@@ -1,16 +1,22 @@
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createHash } from "node:crypto";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const OWNERSHIP_FILE = ".pi-session-tmp.json";
 
-function sessionTmpPaths(cwd: string, sessionId: string): [string, string, string] {
+function sessionTmpPaths(cwd: string, sessionId: string) {
 	if (typeof sessionId !== "string" || !/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(sessionId)) {
 		throw new Error("Missing or unsafe session ID; refusing shared temporary-directory access");
 	}
-	const agents = join(resolve(cwd), ".agents");
-	const tmp = join(agents, "tmp");
-	return [agents, tmp, join(tmp, sessionId)];
+	// Namespace custom session IDs by project without touching a possibly remote cwd.
+	const agent = getAgentDir();
+	const tmp = join(agent, "tmp");
+	const sessions = join(tmp, "sessions");
+	const key = createHash("sha256").update(resolve(cwd)).digest("hex").slice(0, 24);
+	const project = join(sessions, key);
+	const directory = join(project, sessionId);
+	return { paths: [agent, tmp, sessions, project, directory], directory };
 }
 
 async function checkDirectory(path: string): Promise<void> {
@@ -47,7 +53,7 @@ async function checkOwnership(directory: string, sessionId: string): Promise<voi
 }
 
 async function ensureSessionTmp(cwd: string, sessionId: string): Promise<string> {
-	const paths = sessionTmpPaths(cwd, sessionId);
+	const { paths, directory } = sessionTmpPaths(cwd, sessionId);
 	for (const path of paths) {
 		let created = false;
 		try {
@@ -57,22 +63,22 @@ async function ensureSessionTmp(cwd: string, sessionId: string): Promise<string>
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 		}
 		await checkDirectory(path);
-		if (path === paths[2] && created) {
+		if (path === directory && created) {
 			await writeFile(join(path, OWNERSHIP_FILE), JSON.stringify({
 				extension: "pi-cleanup-agent-tmp", version: 1, sessionId,
 			}) + "\n", { flag: "wx", mode: 0o600 });
 		}
 	}
-	await checkOwnership(paths[2], sessionId);
-	return paths[2];
+	await checkOwnership(directory, sessionId);
+	return directory;
 }
 
 export async function cleanAgentTmp(cwd: string, sessionId: string): Promise<void> {
 	try {
-		const paths = sessionTmpPaths(cwd, sessionId);
+		const { paths, directory } = sessionTmpPaths(cwd, sessionId);
 		for (const path of paths) await checkDirectory(path);
-		await checkOwnership(paths[2], sessionId);
-		await rm(paths[2], { recursive: true, force: true });
+		await checkOwnership(directory, sessionId);
+		await rm(directory, { recursive: true, force: true });
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
 		console.error("[cleanup-agent-tmp] Session cleanup skipped:", error);

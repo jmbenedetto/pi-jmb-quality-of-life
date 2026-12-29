@@ -73,13 +73,16 @@ test("legacy prompt fallback appends context rather than replacing original text
 });
 test("runtime and session-temp hooks coexist in structured system-prompt sections", async () => {
 	const project = await mkdtemp(join(tmpdir(), "pi-qol-composition-"));
+	const agent = process.env.PI_CODING_AGENT_DIR = await mkdtemp(join(tmpdir(), "pi-agent-"));
 	const event = { systemPrompt: "Original instructions", systemPromptOptions: { sections: {} } };
 	const ctx = { cwd: project, sessionManager: { getSessionId: () => "composition-session" } };
 	assert.equal(await register(cleanupExtension).handlers.get("before_agent_start")(event, ctx), undefined);
 	register(runtimeExtension).handlers.get("before_agent_start")(event);
 	assert.match(event.systemPromptOptions.sections.session_tmp, /composition-session/);
 	assert.match(event.systemPromptOptions.sections.runtime_environment, /^Runtime: /);
-	const marker = JSON.parse(await readFile(join(project, ".agents/tmp/composition-session/.pi-session-tmp.json"), "utf8"));
+	const directory = JSON.parse(event.systemPromptOptions.sections.session_tmp.match(/under (".*?")\./)[1]);
+	assert.ok(directory.startsWith(join(agent, "tmp", "sessions") + "/"));
+	const marker = JSON.parse(await readFile(join(directory, ".pi-session-tmp.json"), "utf8"));
 	assert.equal(marker.extension, "pi-cleanup-agent-tmp", "Keep ownership-marker identity compatible after package rename");
 });
 test("runtime-host command emits only one short diagnostic without a model call", async () => {
